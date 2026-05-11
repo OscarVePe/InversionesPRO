@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#0c0a09">
+    <title>Inversiones Pro</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: { 400: '#fb923c', 500: '#f97316', 600: '#ea580c', 800: '#9a3412' },
+                        dark: { bg: '#0c0a09', panel: '#1c1917', border: '#292524' }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body { background-color: #0c0a09; color: #e7e5e4; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-tap-highlight-color: transparent; margin: 0; padding: 0; overflow: hidden; }
+        input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        .glass-panel { background: rgba(28, 25, 23, 0.85); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid #292524; }
+        .custom-scrollbar::-webkit-scrollbar { height: 6px; width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #44403c; border-radius: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
+        .loader { width: 22px; height: 22px; border: 3px solid #ea580c; border-bottom-color: transparent; border-radius: 50%; display: inline-block; animation: rotation 0.8s linear infinite; }
+        @keyframes rotation { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out forwards; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+        
+        /* Estilos para el detector de fallos */
+        #fallback-loader { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; text-align: center; padding: 20px; }
+    </style>
+</head>
+<body>
+    <div id="root">
+        <div id="fallback-loader">
+            <div class="loader mb-4 border-[3px] w-10 h-10"></div>
+            <h2 style="color: #f97316; font-size: 18px; font-weight: bold; margin-bottom: 10px;">Iniciando Motor Pro...</h2>
+            <p style="color: #78716c; font-size: 12px; max-width: 300px;">Si esta pantalla se queda congelada, por favor revisa en los ajustes de tu creador de APK que <b>JavaScript</b> y el <b>Acceso a Internet</b> estén activados.</p>
+        </div>
+    </div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo } = React;
+
+        const localAssetDB = [
+            { symbol: 'NVDA', name: 'Nvidia Corp', type: 'Acción', icon: 'fa-microchip' },
+            { symbol: 'AAPL', name: 'Apple Inc.', type: 'Acción', icon: 'fa-apple' },
+            { symbol: 'MSFT', name: 'Microsoft', type: 'Acción', icon: 'fa-windows' },
+            { symbol: 'VOO', name: 'Vanguard S&P 500', type: 'ETF', icon: 'fa-chart-pie' },
+            { symbol: 'TSLA', name: 'Tesla Inc.', type: 'Acción', icon: 'fa-car' },
+            { symbol: 'KO', name: 'Coca-Cola Co', type: 'Acción', icon: 'fa-bottle-water' },
+            { symbol: 'BTC-USD', name: 'Bitcoin', type: 'Crypto', icon: 'fa-bitcoin' },
+            { symbol: 'ETH-USD', name: 'Ethereum', type: 'Crypto', icon: 'fa-ethereum' }
+        ];
+
+        const formatMoney = (v) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(v);
+
+        const fetchWithTimeout = (promise, ms) => {
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('Timeout')), ms);
+                promise.then(value => { clearTimeout(timer); resolve(value); })
+                       .catch(reason => { clearTimeout(timer); reject(reason); });
+            });
+        };
+
+        const TabDCA = ({ scrollPos, apiKey }) => {
+            const [ticker, setTicker] = useState("NVDA");
+            const [searchInput, setSearchInput] = useState("NVDA");
+            const [showSuggestions, setShowSuggestions] = useState(false);
+            const [startYear, setStartYear] = useState(2020);
+            const [baseMonthlyAmount, setBaseMonthlyAmount] = useState(1000);
+            const [monthlyOverrides, setMonthlyOverrides] = useState({});
+            const [expandedYears, setExpandedYears] = useState({});
+            const [isChartMaximized, setIsChartMaximized] = useState(false);
+            
+            const [status, setStatus] = useState('idle'); 
+            const [marketData, setMarketData] = useState(null);
+            const [errorMsg, setErrorMsg] = useState("");
+            
+            const isCompact = scrollPos > 180;
+            const chartRef = useRef(null);
+            const chartInstance = useRef(null);
+            const searchContainerRef = useRef(null);
+            const searchInputRef = useRef(null);
+            const currentYearCalc = new Date().getFullYear();
+            const years = Array.from({ length: currentYearCalc - 2005 + 1 }, (_, i) => 2005 + i);
+
+            useEffect(() => {
+                const handleClickOutside = (e) => {
+                    if (searchContainerRef.current && !searchContainerRef.current.contains(e.target)) setShowSuggestions(false);
+                };
+                document.addEventListener('mousedown', handleClickOutside);
+                return () => document.removeEventListener('mousedown', handleClickOutside);
+            }, []);
+
+            const filteredSuggestions = useMemo(() => {
+                if (!searchInput) return localAssetDB;
+                const search = searchInput.toLowerCase();
+                return localAssetDB.filter(asset => asset.symbol.toLowerCase().includes(search) || asset.name.toLowerCase().includes(search));
+            }, [searchInput]);
+
+            const fetchMarketData = async (symbol) => {
+                setStatus('loading');
+                setErrorMsg("");
+                const upperSymbol = symbol.toUpperCase().trim();
+                
+                try {
+                    if (upperSymbol.includes('BTC') || upperSymbol.includes('ETH') || upperSymbol.includes('-USD') || upperSymbol.includes('USDT')) {
+                        try {
+                            let binanceSymbol = upperSymbol.replace('-USD', 'USDT');
+                            if (binanceSymbol === 'BTC') binanceSymbol = 'BTCUSDT';
+                            if (binanceSymbol === 'ETH') binanceSymbol = 'ETHUSDT';
+                            
+                            const res = await fetchWithTimeout(fetch(`https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=1M&limit=240`), 5000);
+                            if (res.ok) {
+                                const klines = await res.json();
+                                let prices = {};
+                                let lastPrice = 0;
+                                klines.forEach(k => {
+                                    const date = new Date(k[0]);
+                                    prices[`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`] = parseFloat(k[4]); 
+                                    lastPrice = parseFloat(k[4]);
+                                });
+                                setMarketData({ fullName: upperSymbol + " (Binance Live)", currentPrice: lastPrice, prices });
+                                setExpandedYears({ [new Date().getFullYear()]: true });
+                                setStatus('success');
+                                return;
+                            }
+                        } catch(e) { console.warn("Binance falló."); }
+                    }
+
+                    if (apiKey) {
+                        try {
+                            const avUrl = `https://www.alphavantage.co/query?function=TIME_SERIES_MONTHLY_ADJUSTED&symbol=${upperSymbol}&apikey=${apiKey}`;
+                            const res = await fetchWithTimeout(fetch(avUrl), 8000);
+                            if (res.ok) {
+                                const data = await res.json();
+                                if (data["Information"] && data["Information"].includes("rate limit")) {
+                                    throw new Error("Límite diario de tu API Key alcanzado.");
+                                }
+                                if (data["Error Message"]) {
+                                    throw new Error("Símbolo no encontrado en la API.");
+                                }
+                                if (data["Monthly Adjusted Time Series"]) {
+                                    const ts = data["Monthly Adjusted Time Series"];
+                                    let prices = {};
+                                    let lastPrice = 0;
+                                    const dates = Object.keys(ts).sort((a, b) => new Date(a) - new Date(b));
+                                    dates.forEach(d => {
+                                        prices[`${d.substring(0, 4)}-${d.substring(5, 7)}`] = parseFloat(ts[d]["5. adjusted close"]);
+                                        lastPrice = parseFloat(ts[d]["5. adjusted close"]);
+                                    });
+                                    setMarketData({ fullName: upperSymbol + " (Vantage API)", currentPrice: lastPrice, prices });
+                                    setExpandedYears({ [new Date().getFullYear()]: true });
+                                    setStatus('success');
+                                    return;
+                                }
+                            }
+                        } catch (e) {
+                            console.warn("Fallo en Alpha Vantage: ", e.message);
+                        }
+                    }
+
+                    let yfData = null;
+                    let success = false;
+                    const yfUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${upperSymbol}?interval=1mo&range=20y`;
+                    
+                    const proxies = [
+                        () => fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(yfUrl)}`),
+                        () => fetch(`https://corsproxy.io/?${encodeURIComponent(yfUrl)}`),
+                        () => fetch(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(yfUrl)}`)
+                    ];
+
+                    for (let proxyCall of proxies) {
+                        try {
+                            const response = await fetchWithTimeout(proxyCall(), 5000);
+                            if (!response.ok) continue;
+                            const data = await response.json();
+                            if (data && data.chart && data.chart.result) {
+                                yfData = data;
+                                success = true;
+                                break; 
+                            }
+                        } catch (err) { console.warn("Túnel bloqueado."); }
+                    }
+
+                    if (!success) throw new Error("Túneles saturados.");
+
+                    const result = yfData.chart.result[0];
+                    const timestamps = result.timestamp;
+                    const closes = result.indicators.quote[0].close; 
+                    
+                    let prices = {};
+                    let lastValidPrice = 0;
+                    for(let i = 0; i < timestamps.length; i++) {
+                        if(closes[i] !== null && closes[i] !== undefined) {
+                            const date = new Date(timestamps[i] * 1000);
+                            prices[`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`] = closes[i];
+                            lastValidPrice = closes[i];
+                        }
+                    }
+                    
+                    setMarketData({ fullName: result.meta.shortName || result.meta.symbol || upperSymbol, currentPrice: result.meta.regularMarketPrice || lastValidPrice, prices });
+                    setExpandedYears({ [new Date().getFullYear()]: true });
+                    setStatus('success');
+
+                } catch (err) {
+                    setStatus('error');
+                    setMarketData(null); 
+                    setErrorMsg(
+                        !apiKey && !upperSymbol.includes('BTC')
+                        ? `Los servidores públicos rechazaron la conexión. Haz clic en el ⚙️ arriba a la derecha para conectar una API profesional gratuita.`
+                        : `No se encontró información para "${upperSymbol}".`
+                    );
+                }
+            };
+
+            const handleSelectSuggestion = (asset) => {
+                setSearchInput(asset.symbol); setTicker(asset.symbol); setShowSuggestions(false);
+                if(searchInputRef.current) searchInputRef.current.blur();
+            };
+
+            const handleSearchSubmit = () => {
+                const search = searchInput.trim().toUpperCase();
+                if(!search) return;
+                setTicker(search); setShowSuggestions(false);
+                if(searchInputRef.current) searchInputRef.current.blur();
+            };
+
+            const handleClearSearch = () => {
+                setSearchInput(''); setShowSuggestions(true);
+                if(searchInputRef.current) searchInputRef.current.focus();
+            };
+
+            useEffect(() => { fetchMarketData(ticker); }, [ticker, apiKey]);
+
+            const results = useMemo(() => {
+                if (!marketData || !marketData.prices) return null;
+                const prices = marketData.prices;
+                let totalInvested = 0; let sharesOwned = 0; let timeline = [];
+                const endY = new Date().getFullYear(); const endM = new Date().getMonth() + 1;
+
+                for (let y = startYear; y <= endY; y++) {
+                    let maxM = (y === endY) ? endM : 12;
+                    for (let m = 1; m <= maxM; m++) {
+                        const dateKey = `${y}-${String(m).padStart(2, '0')}`;
+                        let amount = monthlyOverrides[dateKey] !== undefined ? monthlyOverrides[dateKey] : baseMonthlyAmount;
+                        
+                        let price = prices[dateKey];
+                        if (!price) {
+                            const availableDates = Object.keys(prices).sort();
+                            const prevDate = [...availableDates].reverse().find(d => d <= dateKey);
+                            price = prevDate ? prices[prevDate] : marketData.currentPrice;
+                        }
+
+                        if (amount > 0 && price > 0) {
+                            sharesOwned += amount / price;
+                            totalInvested += amount;
+                        }
+                        timeline.push({ date: dateKey, invested: totalInvested, value: sharesOwned * price, price: price, year: y });
+                    }
+                }
+                const finalValue = timeline.length > 0 ? timeline[timeline.length - 1].value : 0;
+                return { totalInvested, finalValue, profit: finalValue - totalInvested, roi: totalInvested > 0 ? ((finalValue - totalInvested) / totalInvested) * 100 : 0, timeline, sharesOwned };
+            }, [marketData, startYear, baseMonthlyAmount, monthlyOverrides]);
+
+            useEffect(() => {
+                if (!chartRef.current || !results) return;
+                const ctx = chartRef.current.getContext('2d');
+                if (chartInstance.current) chartInstance.current.destroy();
+
+                chartInstance.current = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: results.timeline.map(t => t.date),
+                        datasets: [
+                            { label: 'Valor del Portafolio', data: results.timeline.map(t => t.value), borderColor: '#ea580c', backgroundColor: 'rgba(234, 88, 12, 0.2)', borderWidth: isChartMaximized ? 4 : 3, fill: true, pointRadius: isChartMaximized ? 2 : 0, pointHoverRadius: 8, pointBackgroundColor: '#ea580c', tension: 0.1 },
+                            { label: 'Dinero Invertido', data: results.timeline.map(t => t.invested), borderColor: '#78716c', borderWidth: isChartMaximized ? 3 : 2, borderDash: [5, 5], fill: false, pointRadius: 0, pointHoverRadius: 0 }
+                        ]
+                    },
+                    options: {
+                        responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+                        layout: { padding: isChartMaximized ? { left: 10, right: 20, top: 20, bottom: 10 } : 0 },
+                        onHover: (event, elements) => { if (elements.length > 0 && navigator.vibrate) navigator.vibrate(5); },
+                        plugins: { legend: { display: false }, tooltip: { backgroundColor: 'rgba(28, 25, 23, 0.95)', titleColor: '#f97316', bodyColor: '#e7e5e4', borderColor: '#ea580c', borderWidth: 1, padding: 14, titleFont: { size: 14 }, bodyFont: { size: 14 }, cornerRadius: 12, displayColors: false, callbacks: { label: (c) => `${c.dataset.label}: ${formatMoney(c.parsed.y)}` } } },
+                        scales: { x: { display: true, grid: { color: isChartMaximized ? 'rgba(255,255,255,0.05)' : 'transparent' }, ticks: { color: '#78716c', maxTicksLimit: isChartMaximized ? 20 : 6 } }, y: { display: true, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#78716c', callback: v => '$' + (v >= 1000 ? (v/1000).toFixed(1) + 'k' : v) } } }
+                    }
+                });
+            }, [results, isChartMaximized]);
+
+            return (
+                <div className="animate-fade-in space-y-5 relative mt-4">
+                    {results && status === 'success' && (
+                        <div className="sticky top-2 z-[100] h-0 overflow-visible">
+                            <div className={`transition-all duration-300 transform origin-top ${isCompact ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-8 scale-95 pointer-events-none'}`}>
+                                <div className="glass-panel bg-[#1c1917]/95 rounded-2xl p-4 shadow-[0_15px_40px_rgba(0,0,0,0.8)] border-brand-500/50 backdrop-blur-xl">
+                                    <div className="flex justify-between items-center">
+                                        <div className="flex flex-col"><span className="text-[10px] text-stone-400 uppercase font-bold tracking-wider">{marketData.fullName}</span><span className="text-2xl font-black text-white leading-none mt-0.5">{formatMoney(results.finalValue)}</span></div>
+                                        <div className="flex flex-col items-end"><span className={`text-sm font-black ${results.profit >= 0 ? 'text-brand-500' : 'text-red-500'}`}>{results.profit >= 0 ? '+' : ''}{formatMoney(results.profit)}</span><span className="text-[9px] text-stone-400 uppercase mt-0.5">Inv: {formatMoney(results.totalInvested)}</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="relative z-40" ref={searchContainerRef}>
+                        <div className="relative">
+                            <input ref={searchInputRef} type="text" className="w-full bg-dark-panel border border-dark-border rounded-xl py-4 pl-12 pr-20 text-white font-bold outline-none focus:border-brand-500 transition-all uppercase placeholder-stone-600 shadow-lg" placeholder="Símbolo (ej: KO, AAPL, SPY)" value={searchInput} onChange={e => { setSearchInput(e.target.value); setShowSuggestions(true); }} onFocus={e => { e.target.select(); setShowSuggestions(true); }} onKeyDown={e => e.key === 'Enter' && handleSearchSubmit()}/>
+                            <i className="fa-solid fa-globe absolute left-4 top-1/2 -translate-y-1/2 text-brand-500 text-lg"></i>
+                            {searchInput && <button onClick={handleClearSearch} className="absolute right-14 top-1/2 -translate-y-1/2 text-stone-500 hover:text-white p-2"><i className="fa-solid fa-times"></i></button>}
+                            {status === 'loading' ? <div className="absolute right-4 top-1/2 -translate-y-1/2"><div className="loader w-5 h-5 border-[2px]"></div></div> : <button onClick={handleSearchSubmit} className="absolute right-2 top-1/2 -translate-y-1/2 bg-brand-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold active:scale-95 transition-transform">IR</button>}
+                        </div>
+                        {showSuggestions && (
+                            <div className="absolute top-full left-0 right-0 mt-2 bg-dark-panel border border-dark-border rounded-xl shadow-2xl overflow-hidden max-h-64 overflow-y-auto custom-scrollbar">
+                                {filteredSuggestions.map(asset => (
+                                    <button key={asset.symbol} onClick={() => handleSelectSuggestion(asset)} className="w-full text-left px-4 py-3 hover:bg-dark-border/50 flex justify-between items-center border-b border-dark-border/30 last:border-0 transition-colors">
+                                        <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-dark-bg border border-dark-border flex items-center justify-center text-stone-400"><i className={`fa-brands ${asset.icon} fa-solid`}></i></div><div><p className="font-bold text-white text-sm">{asset.symbol}</p><p className="text-[10px] text-stone-400">{asset.name}</p></div></div>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {status === 'error' && (
+                        <div className="bg-red-900/20 border border-red-800/50 p-4 rounded-2xl text-red-400 text-sm flex items-start animate-fade-in shadow-lg">
+                            <i className="fa-solid fa-circle-exclamation mr-3 mt-1"></i><span>{errorMsg}</span>
+                        </div>
+                    )}
+
+                    {status === 'error' && !results && (
+                        <div className="flex flex-col items-center justify-center h-64 animate-fade-in glass-panel rounded-3xl opacity-50 border-dashed">
+                            <i className="fa-solid fa-server text-4xl text-stone-600 mb-4"></i>
+                            <p className="text-stone-500 font-bold uppercase tracking-widest text-xs text-center px-6">Conecta tu API Key en Configuración ⚙️</p>
+                        </div>
+                    )}
+
+                    {status === 'loading' && !results && (
+                        <div className="flex flex-col items-center justify-center h-48 animate-fade-in glass-panel rounded-3xl">
+                            <div className="loader mb-4 border-[3px] w-8 h-8"></div>
+                            <p className="text-brand-500 font-bold uppercase tracking-widest text-xs">Conectando al mercado...</p>
+                        </div>
+                    )}
+
+                    {results && (
+                        <div className={`transition-opacity duration-300 ${status === 'loading' ? 'opacity-40 pointer-events-none' : 'opacity-100'}`}>
+                            <div className="glass-panel rounded-3xl p-6 shadow-xl relative overflow-hidden">
+                                <div className="absolute top-0 right-0 w-40 h-40 bg-brand-600/10 rounded-full blur-3xl -mr-20 -mt-20"></div>
+                                <div className="relative z-10 text-center animate-fade-in">
+                                    <p className="text-[10px] text-stone-500 uppercase tracking-widest mb-1 font-bold flex justify-center items-center gap-1">
+                                        <span className={`w-2 h-2 rounded-full inline-block animate-pulse ${apiKey ? 'bg-brand-500' : 'bg-green-500'}`}></span> {marketData.fullName}
+                                    </p>
+                                    <h2 className="text-4xl font-black text-white mb-6 tracking-tight">{formatMoney(results.finalValue)}</h2>
+                                    <div className="grid grid-cols-2 gap-3 bg-black/40 p-4 rounded-2xl border border-dark-border">
+                                        <div className="text-center border-r border-dark-border/50"><p className="text-[9px] text-stone-500 uppercase font-bold">Invertido</p><p className="font-bold text-stone-300">{formatMoney(results.totalInvested)}</p></div>
+                                        <div className="text-center"><p className="text-[9px] text-stone-500 uppercase font-bold">ROI Real</p><p className={`font-bold ${results.roi >= 0 ? 'text-brand-400' : 'text-red-500'}`}>{results.roi >= 0 ? '+' : ''}{results.roi.toFixed(1)}%</p></div>
+                                        <div className="col-span-2 pt-3 mt-1 border-t border-dark-border/50 text-center"><p className="text-[9px] text-stone-500 uppercase font-bold">Ganancia Neta ($)</p><p className={`text-2xl font-black ${results.profit >= 0 ? 'text-brand-500' : 'text-red-500'}`}>{results.profit >= 0 ? '+' : ''}{formatMoney(results.profit)}</p></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-4 mt-5">
+                                <div className="glass-panel rounded-2xl p-4"><label className="text-[10px] text-stone-500 uppercase font-bold mb-2 block ml-1">Año Inicio</label><select className="bg-dark-bg w-full p-3 rounded-xl border border-dark-border text-white font-bold outline-none focus:border-brand-500 cursor-pointer" value={startYear} onChange={e => setStartYear(Number(e.target.value))}>{years.map(y => <option key={y} value={y}>{y}</option>)}</select></div>
+                                <div className="glass-panel rounded-2xl p-4"><label className="text-[10px] text-stone-500 uppercase font-bold mb-2 block ml-1">Inversión ($)</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-brand-500 transition-colors"><span className="text-brand-500 font-bold mr-1">$</span><input type="number" className="bg-transparent font-bold text-white outline-none w-full" value={baseMonthlyAmount} onChange={e => setBaseMonthlyAmount(Number(e.target.value))} onFocus={e => e.target.select()}/></div></div>
+                            </div>
+
+                            <div className={isChartMaximized ? "fixed inset-0 z-[9999] bg-[#0c0a09] flex flex-col h-[100dvh] w-[100vw] animate-fade-in" : "glass-panel rounded-3xl p-5 h-64 relative overflow-hidden shadow-lg mt-5 flex flex-col"}>
+                                <div className={`flex justify-between items-start shrink-0 ${isChartMaximized ? 'p-6 bg-dark-panel border-b border-dark-border shadow-2xl' : 'mb-4'}`}>
+                                    <div><p className="text-xs font-bold text-stone-500 uppercase tracking-tighter">{isChartMaximized ? 'Análisis de Trading' : 'Historial de Bolsa Real'}</p>{isChartMaximized && (<div className="mt-2"><h3 className="text-3xl font-black text-white leading-none mb-1">{formatMoney(results.finalValue)}</h3><p className={`text-sm font-bold ${results.profit >= 0 ? 'text-brand-500' : 'text-red-500'}`}>{results.profit >= 0 ? '+' : ''}{formatMoney(results.profit)} ({results.roi.toFixed(2)}%)</p></div>)}</div>
+                                    <button onClick={() => setIsChartMaximized(!isChartMaximized)} className={`flex items-center justify-center rounded-xl text-brand-500 border border-dark-border transition-all ${isChartMaximized ? 'w-12 h-12 bg-dark-bg text-xl shadow-xl hover:text-white' : 'w-10 h-10 bg-transparent hover:bg-dark-border'}`}><i className={`fa-solid ${isChartMaximized ? 'fa-xmark' : 'fa-expand'}`}></i></button>
+                                </div>
+                                <div className={`flex-grow relative ${isChartMaximized ? 'overflow-x-auto overflow-y-hidden custom-scrollbar bg-[#0c0a09]' : 'min-h-0'}`}>
+                                    <div style={{ minWidth: isChartMaximized ? `${Math.max(window.innerWidth, results.timeline.length * 20)}px` : '100%', height: '100%', paddingBottom: isChartMaximized ? '20px' : '0' }}><canvas ref={chartRef}></canvas></div>
+                                </div>
+                            </div>
+
+                            <div className="space-y-3 pb-6 mt-5">
+                                <h3 className="text-[11px] font-bold text-stone-600 uppercase px-2 tracking-widest flex items-center"><i className="fa-solid fa-pen-to-square mr-2 opacity-50"></i> Ajustes por Mes</h3>
+                                {Object.entries(results.timeline.reduce((acc, curr) => { if (!acc[curr.year]) acc[curr.year] = []; acc[curr.year].push(curr); return acc; }, {})).sort((a,b) => b[0] - a[0]).map(([year, months]) => (
+                                    <div key={year} className="bg-dark-panel border border-dark-border rounded-2xl overflow-hidden shadow-lg transition-all">
+                                        <button onClick={() => setExpandedYears(p => ({...p, [year]: !p[year]}))} className="w-full p-4 flex justify-between items-center bg-black/20 hover:bg-black/40 transition-colors"><span className="text-lg font-black text-stone-200">{year}</span><i className={`fa-solid fa-chevron-down text-brand-500 transition-transform duration-300 ${expandedYears[year] ? 'rotate-180' : ''}`}></i></button>
+                                        {expandedYears[year] && (
+                                            <div className="p-3 space-y-2 border-t border-dark-border/50 bg-black/10 animate-fade-in">
+                                                {months.slice().reverse().map(m => {
+                                                    const dateObj = new Date(m.date + '-01T00:00:00');
+                                                    return (
+                                                        <div key={m.date} className="flex justify-between items-center p-3 bg-stone-900/50 rounded-xl border border-dark-border/30 hover:border-brand-800/30 transition-colors">
+                                                            <div><p className="text-xs font-bold text-stone-300">{dateObj.toLocaleString('es-ES', { month: 'long' }).toUpperCase()}</p><p className="text-[10px] text-stone-500">Precio real: ${m.price.toFixed(2)}</p></div>
+                                                            <div className="flex items-center bg-black/40 rounded-lg border border-dark-border px-3 focus-within:border-brand-600 transition-colors"><span className="text-brand-500 text-xs font-bold mr-1">$</span><input type="number" className="bg-transparent w-16 py-2 text-sm text-right font-bold outline-none text-white" value={monthlyOverrides[m.date] !== undefined ? monthlyOverrides[m.date] : baseMonthlyAmount} onChange={e => setMonthlyOverrides({...monthlyOverrides, [m.date]: Number(e.target.value)})} onFocus={e => e.target.select()}/></div>
+                                                        </div>
+                                                    )
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const TabCompound = ({ scrollPos }) => {
+            const [initialCapital, setInitialCapital] = useState(1000);
+            const [monthlyContribution, setMonthlyContribution] = useState(500);
+            const [yearlyBonus, setYearlyBonus] = useState(1000);
+            const [annualRate, setAnnualRate] = useState(10); 
+            const [inflationRate, setInflationRate] = useState(3);
+            const [years, setYears] = useState(10);
+            
+            const [isChartMaximized, setIsChartMaximized] = useState(false);
+            const [expandedYears, setExpandedYears] = useState({});
+            
+            const isCompact = scrollPos > 180;
+            const chartRef = useRef(null);
+            const chartInstance = useRef(null);
+
+            const handleYearsChange = (e) => {
+                let val = Number(e.target.value);
+                if (val < 1) val = 1; if (val > 50) val = 50; setYears(val);
+            };
+
+            const results = useMemo(() => {
+                let balance = initialCapital; let totalInvested = initialCapital; let timeline = []; let yearlyBreakdown = []; let currentYear = new Date().getFullYear();
+                const monthlyRate = (annualRate / 100) / 12;
+
+                for (let y = 1; y <= years; y++) {
+                    let startYearBalance = balance; let yearInvested = 0;
+                    for (let m = 1; m <= 12; m++) {
+                        balance *= (1 + monthlyRate); balance += monthlyContribution; totalInvested += monthlyContribution; yearInvested += monthlyContribution;
+                        if (m === 12) { balance += yearlyBonus; totalInvested += yearlyBonus; yearInvested += yearlyBonus; }
+                    }
+                    let realBalance = balance / Math.pow(1 + (inflationRate / 100), y);
+                    yearlyBreakdown.push({ year: currentYear + y, investedThisYear: yearInvested, interestThisYear: balance - startYearBalance - yearInvested, endBalance: balance, realBalance: realBalance });
+                    timeline.push({ label: `${currentYear + y}`, balance: balance, invested: totalInvested, real: realBalance });
+                }
+                
+                return { finalBalance: balance, realFinalBalance: balance / Math.pow(1 + (inflationRate / 100), years), totalInvested, totalInterest: balance - totalInvested, timeline, yearlyBreakdown };
+            }, [initialCapital, monthlyContribution, yearlyBonus, annualRate, years, inflationRate]);
+
+            useEffect(() => {
+                if (!chartRef.current || results.timeline.length === 0) return;
+                const ctx = chartRef.current.getContext('2d');
+                if (chartInstance.current) chartInstance.current.destroy();
+
+                const pointRadius = isChartMaximized ? 3 : 0;
+
+                chartInstance.current = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: results.timeline.map(t => t.label),
+                        datasets: [
+                            { label: 'Capital Total', data: results.timeline.map(t => t.balance), borderColor: '#ea580c', backgroundColor: 'rgba(234, 88, 12, 0.15)', borderWidth: 3, fill: true, pointRadius: pointRadius, pointHoverRadius: 8, tension: 0.3 },
+                            { label: 'Ajustado a Inflación', data: results.timeline.map(t => t.real), borderColor: '#0284c7', borderWidth: 2, borderDash: [5, 5], fill: false, pointRadius: 0, pointHoverRadius: 0 },
+                            { label: 'Dinero Aportado', data: results.timeline.map(t => t.invested), borderColor: '#78716c', borderWidth: 2, fill: false, pointRadius: 0, pointHoverRadius: 0 }
+                        ]
+                    },
+                    options: {
+                        responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+                        layout: { padding: isChartMaximized ? { left: 10, right: 20, top: 20, bottom: 10 } : 0 },
+                        onHover: (event, elements) => { if (elements.length > 0 && navigator.vibrate) navigator.vibrate(5); },
+                        plugins: { legend: { display: false }, tooltip: { backgroundColor: 'rgba(28, 25, 23, 0.95)', titleColor: '#f97316', bodyColor: '#e7e5e4', borderColor: '#ea580c', borderWidth: 1, padding: 14, titleFont: { size: 14 }, bodyFont: { size: 14 }, cornerRadius: 12, displayColors: false, callbacks: { label: (c) => `${c.dataset.label}: ${formatMoney(c.parsed.y)}` } } },
+                        scales: { x: { display: true, grid: { color: isChartMaximized ? 'rgba(255,255,255,0.05)' : 'transparent' }, ticks: { color: '#78716c', maxTicksLimit: isChartMaximized ? 20 : 6 } }, y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#78716c', callback: v => '$' + (v >= 1000 ? (v/1000).toFixed(0) + 'k' : v) } } }
+                    }
+                });
+            }, [results, isChartMaximized]);
+
+            return (
+                <div className="animate-fade-in space-y-5 relative mt-4">
+                    <div className="sticky top-2 z-[100] h-0 overflow-visible">
+                        <div className={`transition-all duration-300 transform origin-top ${isCompact ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-8 scale-95 pointer-events-none'}`}>
+                            <div className="glass-panel bg-[#1c1917]/95 rounded-2xl p-4 shadow-[0_15px_40px_rgba(0,0,0,0.8)] border-brand-500/50 backdrop-blur-xl">
+                                <div className="flex justify-between items-center">
+                                    <div className="flex flex-col"><span className="text-[10px] text-stone-400 uppercase font-bold tracking-wider">A {years} Años</span><span className="text-2xl font-black text-white leading-none mt-0.5">{formatMoney(results.finalBalance)}</span></div>
+                                    <div className="flex flex-col items-end"><span className="text-sm font-black text-brand-500">+{formatMoney(results.totalInterest)}</span><span className="text-[9px] text-sky-400 font-bold mt-0.5"><i className="fa-solid fa-shield-halved mr-1"></i>Real: {formatMoney(results.realFinalBalance)}</span></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="glass-panel rounded-3xl p-6 shadow-xl relative overflow-hidden">
+                        <div className="absolute top-0 right-0 w-40 h-40 bg-brand-600/10 rounded-full blur-3xl -mr-20 -mt-20"></div>
+                        <div className="relative z-10 text-center animate-fade-in">
+                            <p className="text-[10px] text-stone-500 uppercase tracking-widest mb-1 font-bold">Proyección a {years} Años</p>
+                            <h2 className="text-4xl font-black text-white mb-2 tracking-tight">{formatMoney(results.finalBalance)}</h2>
+                            <div className="inline-flex items-center gap-2 px-3 py-1 bg-sky-900/30 border border-sky-800/50 rounded-full mb-6">
+                                <i className="fa-solid fa-shield-halved text-sky-400 text-xs"></i><span className="text-[10px] text-sky-300 font-bold uppercase">Poder Adquisitivo Real: {formatMoney(results.realFinalBalance)}</span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-3 bg-black/40 p-4 rounded-2xl border border-dark-border">
+                                <div className="text-center border-r border-dark-border/50"><p className="text-[9px] text-stone-500 uppercase font-bold">Tus Aportes</p><p className="font-bold text-stone-300">{formatMoney(results.totalInvested)}</p></div>
+                                <div className="text-center"><p className="text-[9px] text-brand-500 uppercase font-bold">Interés Generado</p><p className="font-bold text-brand-400">+{formatMoney(results.totalInterest)}</p></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="glass-panel rounded-2xl p-5 space-y-4">
+                        <div className="grid grid-cols-2 gap-4">
+                            <div><label className="text-[10px] text-stone-500 uppercase font-bold mb-1.5 block ml-1">Capital Inicial</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-brand-500 transition-colors"><span className="text-stone-500 font-bold mr-1">$</span><input type="number" className="bg-transparent font-bold text-white w-full outline-none" value={initialCapital} onChange={e => setInitialCapital(Number(e.target.value))} onFocus={e => e.target.select()}/></div></div>
+                            <div><label className="text-[10px] text-stone-500 uppercase font-bold mb-1.5 block ml-1">Aporte Mensual</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-brand-500 transition-colors"><span className="text-brand-500 font-bold mr-1">$</span><input type="number" className="bg-transparent font-bold text-white w-full outline-none" value={monthlyContribution} onChange={e => setMonthlyContribution(Number(e.target.value))} onFocus={e => e.target.select()}/></div></div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4 border-t border-dark-border pt-4 mt-2">
+                            <div><label className="text-[10px] text-stone-500 uppercase font-bold mb-1.5 block ml-1">Aporte Anual Extra</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-brand-500 transition-colors"><span className="text-brand-500 font-bold mr-1">$</span><input type="number" className="bg-transparent font-bold text-white w-full outline-none" value={yearlyBonus} onChange={e => setYearlyBonus(Number(e.target.value))} onFocus={e => e.target.select()}/></div></div>
+                            <div><label className="text-[10px] text-stone-500 uppercase font-bold mb-1.5 block ml-1">Interés Anual (%)</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-brand-500 transition-colors"><input type="number" className="bg-transparent font-bold text-white w-full outline-none text-right mr-1" value={annualRate} onChange={e => setAnnualRate(Number(e.target.value))} onFocus={e => e.target.select()}/><span className="text-brand-500 font-bold">%</span></div></div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4 pt-2">
+                            <div><label className="text-[10px] text-stone-500 uppercase font-bold mb-1.5 block ml-1">Inflación Est. (%)</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-sky-500 transition-colors"><input type="number" className="bg-transparent font-bold text-white w-full outline-none text-right mr-1" value={inflationRate} onChange={e => setInflationRate(Number(e.target.value))} onFocus={e => e.target.select()}/><span className="text-sky-500 font-bold">%</span></div></div>
+                            <div><label className="text-[10px] text-stone-500 uppercase font-bold mb-1.5 block ml-1">Plazo (Años)</label><div className="flex items-center bg-dark-bg border border-dark-border rounded-xl p-3 focus-within:border-brand-500 transition-colors"><input type="number" className="bg-transparent font-bold text-white w-full outline-none text-right mr-1" value={years} onChange={handleYearsChange} onFocus={e => e.target.select()} min="1" max="50"/><span className="text-stone-500 font-bold text-xs">Años</span></div></div>
+                        </div>
+                        <div className="pt-2"><input type="range" min="1" max="50" className="w-full accent-brand-500 h-2 bg-dark-border rounded-lg appearance-none cursor-pointer" value={years} onChange={handleYearsChange}/></div>
+                    </div>
+
+                    <div className={isChartMaximized ? "fixed inset-0 z-[9999] bg-[#0c0a09] flex flex-col h-[100dvh] w-[100vw] animate-fade-in" : "glass-panel rounded-3xl p-5 h-64 relative overflow-hidden shadow-lg mt-5 flex flex-col"}>
+                        <div className={`flex justify-between items-start shrink-0 ${isChartMaximized ? 'p-6 bg-dark-panel border-b border-dark-border shadow-2xl' : 'mb-4'}`}>
+                            <div><p className="text-xs font-bold text-stone-500 uppercase tracking-tighter">{isChartMaximized ? 'Crecimiento Detallado' : 'Proyección Exponencial'}</p>{isChartMaximized && (<div className="mt-2"><h3 className="text-3xl font-black text-white leading-none mb-1">{formatMoney(results.finalBalance)}</h3><p className="text-sm font-bold text-brand-500">+{formatMoney(results.totalInterest)} (Intereses puros)</p></div>)}</div>
+                            <button onClick={() => setIsChartMaximized(!isChartMaximized)} className={`flex items-center justify-center rounded-xl text-brand-500 border border-dark-border transition-all ${isChartMaximized ? 'w-12 h-12 bg-dark-bg text-xl shadow-xl hover:text-white' : 'w-10 h-10 bg-transparent hover:bg-dark-border'}`}><i className={`fa-solid ${isChartMaximized ? 'fa-xmark' : 'fa-expand'}`}></i></button>
+                        </div>
+                        <div className={`flex-grow relative ${isChartMaximized ? 'overflow-x-auto overflow-y-hidden custom-scrollbar bg-[#0c0a09]' : 'min-h-0'}`}>
+                            <div style={{ minWidth: isChartMaximized ? `${Math.max(window.innerWidth, results.timeline.length * 40)}px` : '100%', height: '100%', paddingBottom: isChartMaximized ? '20px' : '0' }}><canvas ref={chartRef}></canvas></div>
+                        </div>
+                    </div>
+
+                    <div className="space-y-3 pb-6 mt-5">
+                        <h3 className="text-[11px] font-bold text-stone-600 uppercase px-2 tracking-widest flex items-center"><i className="fa-solid fa-list-ol mr-2 opacity-50"></i> Desglose Anual</h3>
+                        {results.yearlyBreakdown.map((data, index) => (
+                            <div key={data.year} className="bg-dark-panel border border-dark-border rounded-2xl overflow-hidden shadow-lg transition-all">
+                                <button onClick={() => setExpandedYears(p => ({...p, [data.year]: !p[data.year]}))} className="w-full p-4 flex justify-between items-center bg-black/20 hover:bg-black/30 transition-colors">
+                                    <div className="flex flex-col items-start"><span className="text-lg font-black text-stone-200">Año {index + 1} <span className="text-sm font-normal text-stone-500 ml-1">({data.year})</span></span></div>
+                                    <div className="flex items-center gap-4"><span className="text-sm font-bold text-brand-400">{formatMoney(data.endBalance)}</span><i className={`fa-solid fa-chevron-down text-stone-500 transition-transform duration-300 ${expandedYears[data.year] ? 'rotate-180' : ''}`}></i></div>
+                                </button>
+                                {expandedYears[data.year] && (
+                                    <div className="p-4 space-y-3 border-t border-dark-border/50 bg-black/10 animate-fade-in">
+                                        <div className="flex justify-between text-sm"><span className="text-stone-400">Aportado este año:</span><span className="font-bold text-stone-200">+{formatMoney(data.investedThisYear)}</span></div>
+                                        <div className="flex justify-between text-sm"><span className="text-brand-500">Intereses generados:</span><span className="font-bold text-brand-400">+{formatMoney(data.interestThisYear)}</span></div>
+                                        <div className="flex justify-between text-sm pt-2 border-t border-dark-border/30"><span className="text-sky-400">Balance Real (Poder adquisitivo):</span><span className="font-bold text-sky-300">{formatMoney(data.realBalance)}</span></div>
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [activeTab, setActiveTab] = useState('dca'); 
+            const [scrollPos, setScrollPos] = useState(0);
+            
+            const [showSettings, setShowSettings] = useState(false);
+            const [apiKey, setApiKey] = useState(() => localStorage.getItem('inversiones_pro_apikey') || '');
+            const [apiKeyInput, setApiKeyInput] = useState(apiKey);
+            const [copied, setCopied] = useState(false);
+
+            useEffect(() => {
+                if (showSettings) setApiKeyInput(apiKey);
+            }, [showSettings, apiKey]);
+
+            useEffect(() => {
+                // Elimina el mensaje de error de carga si React logra ejecutarse
+                const fallback = document.getElementById('fallback-loader');
+                if (fallback) fallback.remove();
+            }, []);
+
+            const handleSaveKey = () => {
+                const key = apiKeyInput.trim();
+                setApiKey(key);
+                if (key) {
+                    localStorage.setItem('inversiones_pro_apikey', key);
+                } else {
+                    localStorage.removeItem('inversiones_pro_apikey');
+                }
+                setShowSettings(false);
+            };
+
+            const copyToClipboard = () => {
+                const url = "https://www.alphavantage.co/support/#api-key";
+                const input = document.createElement('input');
+                input.value = url;
+                document.body.appendChild(input);
+                input.select();
+                document.execCommand('copy');
+                document.body.removeChild(input);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+            };
+
+            return (
+                <div className="max-w-md mx-auto h-[100dvh] bg-[#0c0a09] flex flex-col relative overflow-hidden">
+                    <header className="p-4 flex items-center justify-between shrink-0 z-50 bg-[#0c0a09]">
+                        <div className="w-8"></div>
+                        <h1 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
+                            <i className="fa-solid fa-layer-group text-brand-500"></i>Inversiones <span className="text-brand-500">Pro</span>
+                        </h1>
+                        <button onClick={() => setShowSettings(true)} className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${apiKey ? 'bg-brand-500/20 text-brand-500 border border-brand-500/50' : 'text-stone-500 hover:text-white'}`}>
+                            <i className="fa-solid fa-gear"></i>
+                        </button>
+                    </header>
+
+                    {showSettings && (
+                        <div className="fixed inset-0 z-[99999] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in">
+                            <div className="glass-panel bg-dark-panel p-6 rounded-3xl max-w-sm w-full shadow-2xl border border-brand-500/30">
+                                <div className="flex items-center gap-3 mb-4">
+                                    <div className="w-10 h-10 rounded-full bg-brand-500/20 flex items-center justify-center text-brand-500"><i className="fa-solid fa-server"></i></div>
+                                    <h3 className="text-xl font-black text-white">Conexión Profesional</h3>
+                                </div>
+                                <p className="text-sm text-stone-400 mb-4 leading-relaxed">
+                                    Los navegadores bloquean la extracción de datos masivos gratuitos por seguridad. Para usar la app al 100% sin caídas, ingresa una llave gratuita de <strong className="text-white">Alpha Vantage</strong>.
+                                </p>
+                                
+                                <div className="bg-black/50 p-3 rounded-xl border border-dark-border mb-4">
+                                    <p className="text-[10px] text-stone-500 uppercase font-bold mb-1">Enlace para obtener la llave:</p>
+                                    <div className="flex gap-2">
+                                        <input readOnly value="https://www.alphavantage.co/support/#api-key" className="w-full bg-transparent text-brand-500 text-xs font-mono outline-none" />
+                                        <button onClick={copyToClipboard} className="text-stone-400 hover:text-white px-2 transition-colors">
+                                            <i className={`fa-solid ${copied ? 'fa-check text-green-500' : 'fa-copy'}`}></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                
+                                <label className="text-[10px] text-stone-500 uppercase font-bold mb-2 block ml-1">Tu Llave API (Se guardará en tu teléfono)</label>
+                                <input 
+                                    type="text" 
+                                    value={apiKeyInput} 
+                                    onChange={e => setApiKeyInput(e.target.value)} 
+                                    className="w-full bg-dark-bg border border-dark-border rounded-xl p-4 text-white font-mono text-sm outline-none focus:border-brand-500 transition-all mb-6"
+                                    placeholder="Ej: ABC123XYZ..." 
+                                />
+                                
+                                <div className="flex gap-3">
+                                    <button onClick={() => setShowSettings(false)} className="flex-1 p-3 rounded-xl border border-dark-border text-stone-400 hover:text-white font-bold transition-colors">Cancelar</button>
+                                    <button onClick={handleSaveKey} className="flex-1 p-3 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-black shadow-lg shadow-brand-500/30 transition-all active:scale-95">Guardar</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    <main id="main-scroll" className="flex-grow overflow-y-auto px-4 pb-28 relative custom-scrollbar scroll-smooth" onScroll={(e) => setScrollPos(e.target.scrollTop)}>
+                        {activeTab === 'dca' ? <TabDCA scrollPos={scrollPos} apiKey={apiKey} /> : <TabCompound scrollPos={scrollPos} />}
+                    </main>
+
+                    <nav className="absolute bottom-0 left-0 right-0 max-w-md mx-auto bg-dark-panel/95 backdrop-blur-xl border-t border-dark-border px-6 py-3 flex justify-around items-center z-[90] pb-safe shadow-[0_-10px_30px_rgba(0,0,0,0.5)]">
+                        <button onClick={() => { setActiveTab('dca'); document.getElementById('main-scroll').scrollTo({top: 0}); }} className={`flex flex-col items-center gap-1 transition-all ${activeTab === 'dca' ? 'text-brand-500 scale-110' : 'text-stone-500 hover:text-stone-300'}`}>
+                            <i className="fa-solid fa-clock-rotate-left text-xl"></i><span className="text-[9px] font-bold uppercase tracking-widest">DCA Histórico</span>
+                        </button>
+                        <button onClick={() => { setActiveTab('compound'); document.getElementById('main-scroll').scrollTo({top: 0}); }} className={`flex flex-col items-center gap-1 transition-all ${activeTab === 'compound' ? 'text-brand-500 scale-110' : 'text-stone-500 hover:text-stone-300'}`}>
+                            <i className="fa-solid fa-arrow-trend-up text-xl"></i><span className="text-[9px] font-bold uppercase tracking-widest">Proyección</span>
+                        </button>
+                    </nav>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+    <style>
+        @supports (padding-bottom: env(safe-area-inset-bottom)) {
+            .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+        }
+    </style>
+</body>
+</html>
